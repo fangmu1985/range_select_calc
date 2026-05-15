@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>表格框选聚合计算</title>
+<style>
+/* ========== Reset & Base ========== */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: #f0f2f5;
+  color: #333;
+  padding: 24px;
+  user-select: none;
+}
+
+/* ========== Header ========== */
+.page-header {
+  background: #fff;
+  border-radius: 8px;
+  padding: 16px 24px;
+  margin-bottom: 16px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.page-header h1 { font-size: 18px; font-weight: 600; }
+.page-header .hint { font-size: 12px; color: #999; }
+
+/* ========== Table ========== */
+.table-wrap {
+  background: #fff;
+  border-radius: 8px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+  overflow-x: auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  table-layout: fixed;
+}
+thead th {
+  background: #fafafa;
+  border-bottom: 2px solid #e8e8e8;
+  padding: 10px 12px;
+  text-align: left;
+  font-weight: 600;
+  color: #333;
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+}
+tbody td {
+  padding: 9px 12px;
+  border-bottom: 1px solid #f0f0f0;
+  color: #444;
+  cursor: cell;
+  transition: background 0.05s;
+  white-space: nowrap;
+}
+tbody td.selected {
+  background: #e6f7ff;
+}
+
+/* ========== Floating Calc Panel ========== */
+.calc-panel {
+  position: fixed;
+  bottom: 28px;
+  right: 28px;
+  z-index: 999;
+  background: #fff;
+  border-radius: 20px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.15), 0 2px 8px rgba(0,0,0,0.08);
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  font-size: 13px;
+  font-weight: 500;
+  transition: opacity 0.2s, transform 0.2s;
+  opacity: 0;
+  transform: translateY(20px);
+  pointer-events: none;
+}
+.calc-panel.visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.calc-panel .stat-item {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 0 14px;
+  position: relative;
+}
+.calc-panel .stat-item + .stat-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: #e8e8e8;
+}
+.calc-panel .stat-label {
+  color: #8c8c8c;
+  font-size: 11px;
+  font-weight: 400;
+}
+.calc-panel .stat-value {
+  color: #1a1a1a;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-family: "SF Mono", "Consolas", "Menlo", monospace;
+}
+.calc-panel .stat-value.sum { color: #1890ff; }
+.calc-panel .stat-value.avg { color: #52c41a; }
+.calc-panel .stat-value.count { color: #722ed1; }
+.calc-panel .empty-message {
+  color: #999;
+  font-size: 13px;
+  padding: 0 8px;
+}
+
+/* ========== Selection indicator at cursor ========== */
+.selection-box {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid #1890ff;
+  background: rgba(24,144,255,0.06);
+  z-index: 10;
+  border-radius: 2px;
+  display: none;
+}
+
+/* ========== Toast ========== */
+.toast {
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1890ff;
+  color: #fff;
+  padding: 8px 20px;
+  border-radius: 20px;
+  font-size: 13px;
+  z-index: 9999;
+  animation: toastIn 0.2s ease;
+  pointer-events: none;
+}
+@keyframes toastIn { from { opacity: 0; transform: translateX(-50%) translateY(-10px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
+</style>
+</head>
+<body>
+
+<div class="page-header">
+  <div>
+    <h1>仓储库存总览</h1>
+    <div class="hint">框选操作：按住鼠标左键在数据单元格上拖拽拉出矩形选区，右下角自动浮出聚合结果</div>
+  </div>
+  <span style="font-size:12px;color:#999;">ESC 清除选区</span>
+</div>
+
+<div class="table-wrap" id="tableWrap">
+  <table>
+    <thead id="tableHead"></thead>
+    <tbody id="tableBody"></tbody>
+  </table>
+</div>
+
+<div class="calc-panel" id="calcPanel">
+  <span class="empty-message" id="calcEmpty">无计算数据</span>
+  <span id="calcStats" style="display:none;display:flex;align-items:center;gap:0;">
+    <span class="stat-item"><span class="stat-label">求和 Sum</span><span class="stat-value sum" id="statSum">—</span></span>
+    <span class="stat-item"><span class="stat-label">平均值 Avg</span><span class="stat-value avg" id="statAvg">—</span></span>
+    <span class="stat-item"><span class="stat-label">计数 Count</span><span class="stat-value count" id="statCount">—</span></span>
+  </span>
+</div>
+
+<script>
+// ==================== COLUMN DEFINITIONS ====================
+const COLUMNS = [
+  { key: '#',       label: '序号',        type: 'num' },
+  { key: 'article', label: 'Article Code', type: 'text' },
+  { key: 'name',    label: '商品名称',     type: 'text' },
+  { key: 'region',  label: '区域',         type: 'text' },
+  { key: 'shop',    label: '门店',         type: 'text' },
+  { key: 'stock',   label: '库存数量',     type: 'num' },
+  { key: 'amount',  label: '库存金额(元)',  type: 'num' },
+  { key: 'ratio',   label: '动销率(%)',    type: 'num' },
+  { key: 'date',    label: '最后盘点日',    type: 'date' },
+];
+
+// ==================== MOCK DATA ====================
+function generateData() {
+  const shops = ['北京朝阳店','上海南京路店','广州天河店','成都春熙路店','深圳华强北店','杭州西湖店'];
+  const regions = ['华北','华东','华南','西南'];
+  const names = ['条纹衬衫','修身西裤','牛仔夹克','运动跑鞋','切尔西靴','真皮腰带','太阳镜','POLO衫','阔腿裤','帆布鞋','羽绒夹克','运动T恤'];
+  const data = [];
+  for (let i = 1; i <= 50; i++) {
+    const stock = Math.floor(Math.random() * 800) + 20;
+    const price = +(Math.random() * 500 + 50).toFixed(2);
+    data.push({
+      article: `ART-${String(i).padStart(3,'0')}`,
+      name: names[i % names.length],
+      region: regions[i % 4],
+      shop: shops[i % 6],
+      stock: stock,
+      amount: +(stock * price).toFixed(2),
+      ratio: +(Math.random() * 100).toFixed(2),
+      date: `2025/${String(Math.floor(Math.random()*6)+1).padStart(2,'0')}/${String(Math.floor(Math.random()*28)+1).padStart(2,'0')}`,
+    });
+  }
+  return data;
+}
+
+const DATA = generateData();
+
+// ==================== SELECTION STATE ====================
+let selection = null; // { startRow, startCol, endRow, endCol } | null
+let dragState = null; // { startRow, startCol, startX, startY } during drag
+
+// ==================== RENDER ====================
+function renderTable() {
+  document.getElementById('tableHead').innerHTML = COLUMNS.map(c =>
+    `<th style="width:${getColWidth(c)}">${c.label}</th>`
+  ).join('');
+
+  document.getElementById('tableBody').innerHTML = DATA.map((row, ri) =>
+    `<tr>${COLUMNS.map((c, ci) => {
+      let val = c.key === '#' ? ri + 1 : row[c.key];
+      if (c.type === 'num' && typeof val === 'number') {
+        val = formatNumber(val);
+      }
+      const selCls = isSelected(ri, ci) ? ' selected' : '';
+      return `<td class="data-cell${selCls}" data-row="${ri}" data-col="${ci}">${val !== '' && val !== null && val !== undefined ? val : ''}</td>`;
+    }).join('')}</tr>`
+  ).join('');
+
+  updateCalcPanel();
+}
+
+function getColWidth(col) {
+  if (col.key === '#') return '52px';
+  if (col.key === 'name') return '100px';
+  if (col.key === 'shop') return '130px';
+  if (col.key === 'date') return '105px';
+  if (col.type === 'num') return '100px';
+  return '90px';
+}
+
+function isSelected(ri, ci) {
+  if (!selection) return false;
+  const minR = Math.min(selection.startRow, selection.endRow);
+  const maxR = Math.max(selection.startRow, selection.endRow);
+  const minC = Math.min(selection.startCol, selection.endCol);
+  const maxC = Math.max(selection.startCol, selection.endCol);
+  return ri >= minR && ri <= maxR && ci >= minC && ci <= maxC;
+}
+
+// ==================== MOUSE DRAG SELECTION ====================
+const tableWrap = document.getElementById('tableWrap');
+
+tableWrap.addEventListener('mousedown', function(e) {
+  const td = e.target.closest('.data-cell');
+  if (!td) {
+    clearSelection();
+    return;
+  }
+
+  const ri = parseInt(td.dataset.row);
+  const ci = parseInt(td.dataset.col);
+
+  dragState = {
+    startRow: ri,
+    startCol: ci,
+    startX: e.clientX,
+    startY: e.clientY
+  };
+  selection = { startRow: ri, startCol: ci, endRow: ri, endCol: ci };
+  renderTable();
+});
+
+document.addEventListener('mousemove', function(e) {
+  if (!dragState) return;
+
+  // Determine if mouse moved enough to warrant updating (debounce by cell)
+  const td = document.elementFromPoint(e.clientX, e.clientY);
+  if (!td || !td.classList.contains('data-cell')) return;
+
+  const ri = parseInt(td.dataset.row);
+  const ci = parseInt(td.dataset.col);
+
+  if (selection.endRow !== ri || selection.endCol !== ci) {
+    selection.endRow = ri;
+    selection.endCol = ci;
+    renderTable();
+  }
+});
+
+document.addEventListener('mouseup', function(e) {
+  if (dragState) {
+    dragState = null;
+    // Keep selection visible
+  }
+});
+
+// ==================== CANCEL SELECTION ====================
+function clearSelection() {
+  if (!selection) return;
+  selection = null;
+  dragState = null;
+  renderTable();
+}
+
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape') {
+    clearSelection();
+  }
+});
+
+document.addEventListener('click', function(e) {
+  if (dragState) return; // ignore during drag
+  if (!e.target.closest('.data-cell') && !e.target.closest('.calc-panel')) {
+    clearSelection();
+  }
+});
+
+// ==================== CALCULATION LOGIC ====================
+function parseNumericValue(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+
+  const str = String(raw).trim();
+  if (str === '') return null;
+
+  // 1. Strip thousands separators
+  const cleaned = str.replace(/,/g, '');
+
+  // 2. Check if it's a valid number
+  if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
+
+  // 3. Exclude dates (YYYY/MM/DD pattern)
+  if (/^\d{4}\/\d{2}\/\d{2}$/.test(str)) return null;
+
+  return parseFloat(cleaned);
+}
+
+function getSelectedValues() {
+  if (!selection) return [];
+
+  const minR = Math.min(selection.startRow, selection.endRow);
+  const maxR = Math.max(selection.startRow, selection.endRow);
+  const minC = Math.min(selection.startCol, selection.endCol);
+  const maxC = Math.max(selection.startCol, selection.endCol);
+
+  const values = [];
+  for (let ri = minR; ri <= maxR; ri++) {
+    for (let ci = minC; ci <= maxC; ci++) {
+      const col = COLUMNS[ci];
+      if (col.key === '#') continue;
+      const raw = DATA[ri][col.key];
+      const num = parseNumericValue(raw);
+      if (num !== null) values.push(num);
+    }
+  }
+  return values;
+}
+
+function updateCalcPanel() {
+  const panel = document.getElementById('calcPanel');
+  const emptyEl = document.getElementById('calcEmpty');
+  const statsEl = document.getElementById('calcStats');
+
+  if (!selection) {
+    panel.classList.remove('visible');
+    return;
+  }
+
+  const values = getSelectedValues();
+  const count = values.length;
+
+  if (count === 0) {
+    emptyEl.style.display = '';
+    statsEl.style.display = 'none';
+    panel.classList.add('visible');
+    return;
+  }
+
+  emptyEl.style.display = 'none';
+  statsEl.style.display = 'flex';
+
+  const sum = values.reduce((a, b) => a + b, 0);
+  const avg = sum / count;
+
+  // Determine if all values are integers (for Sum display)
+  const allInts = values.every(v => Number.isInteger(v));
+
+  document.getElementById('statSum').textContent = allInts
+    ? formatThousands(Math.round(sum))
+    : formatThousands(sum.toFixed(2));
+
+  document.getElementById('statAvg').textContent = formatThousands(avg.toFixed(2));
+  document.getElementById('statCount').textContent = formatThousands(count);
+
+  panel.classList.add('visible');
+}
+
+// ==================== FORMATTING HELPERS ====================
+function formatNumber(num) {
+  if (typeof num === 'number') {
+    if (Number.isInteger(num)) return num.toLocaleString('en-US');
+    return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  return num;
+}
+
+function formatThousands(val) {
+  // val is string like "1234" or "1234.56" or a number
+  const str = String(val);
+  const parts = str.split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return parts.join('.');
+}
+
+// ==================== INIT ====================
+renderTable();
+</script>
+</body>
+</html>
